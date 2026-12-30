@@ -230,6 +230,7 @@ fn cmd_index(args: &[String]) -> Result<()> {
         thumbs: thumbs_dir.clone(),
         limit_seconds: limit,
     };
+    let _verrou = store::Verrou::prendre(&db_path)?;
     let mut st = Store::open(&db_path)?;
     println!("Fichier   : {}", video_path.display());
     println!("Camera    : {}", camera);
