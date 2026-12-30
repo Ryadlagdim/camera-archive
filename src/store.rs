@@ -1,7 +1,7 @@
 //! Index SQLite: sources, detections brutes, passages.
 //! Une base = un fichier .db, lisible avec n'importe quel outil SQLite.
 
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::path::Path;
 
@@ -48,6 +48,74 @@ pub struct PassageRow {
     pub frames: i64,
 }
 
+/// Verrou d'indexation: un seul travail d'ecriture a la fois sur une base.
+/// Le verrou est tenu par le systeme et relache tout seul si le programme meurt.
+pub struct Verrou {
+    _fichier: std::fs::File,
+}
+
+impl Verrou {
+    pub fn prendre(db: &Path) -> Result<Self> {
+        let chemin = db.with_extension("lock");
+        let fichier = std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(false)
+            .open(&chemin)
+            .with_context(|| format!("impossible de creer le verrou {}", chemin.display()))?;
+        match fichier.try_lock() {
+            Ok(()) => Ok(Verrou { _fichier: fichier }),
+            Err(_) => bail!(
+                "Une indexation est deja en cours sur cette base ({}).\nAttends qu'elle se termine, ou choisis une autre base avec --db.",
+                db.display()
+            ),
+        }
+    }
+}
+
+/// Les premieres bases n'avaient qu'une cle sur le chemin: on reconstruit la table
+/// pour que deux cameras sur le meme fichier restent deux sources distinctes.
+fn migrer_sources(conn: &Connection) -> Result<()> {
+    let sql: String = conn
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'sources'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or_default();
+    if sql.contains("UNIQUE(path, camera)") || sql.is_empty() {
+        return Ok(());
+    }
+    conn.execute_batch(
+        "PRAGMA foreign_keys = OFF;
+         BEGIN;
+         CREATE TABLE sources_neuf (
+            id INTEGER PRIMARY KEY,
+            path TEXT NOT NULL,
+            camera TEXT NOT NULL,
+            width INTEGER NOT NULL,
+            height INTEGER NOT NULL,
+            fps REAL NOT NULL,
+            duration_s REAL NOT NULL,
+            codec TEXT NOT NULL,
+            start_epoch INTEGER NOT NULL,
+            indexed_until_s REAL NOT NULL DEFAULT 0,
+            frames_done INTEGER NOT NULL DEFAULT 0,
+            detections INTEGER NOT NULL DEFAULT 0,
+            created_at INTEGER NOT NULL,
+            finished INTEGER NOT NULL DEFAULT 0,
+            UNIQUE(path, camera)
+         );
+         INSERT INTO sources_neuf SELECT id, path, camera, width, height, fps, duration_s, codec,
+            start_epoch, indexed_until_s, frames_done, detections, created_at, finished FROM sources;
+         DROP TABLE sources;
+         ALTER TABLE sources_neuf RENAME TO sources;
+         COMMIT;
+         PRAGMA foreign_keys = ON;",
+    )?;
+    Ok(())
+}
+
 impl Store {
     pub fn open(path: &Path) -> Result<Self> {
         let conn = Connection::open(path)
@@ -59,7 +127,7 @@ impl Store {
             CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS sources (
                 id INTEGER PRIMARY KEY,
-                path TEXT NOT NULL UNIQUE,
+                path TEXT NOT NULL,
                 camera TEXT NOT NULL,
                 width INTEGER NOT NULL,
                 height INTEGER NOT NULL,
@@ -71,7 +139,8 @@ impl Store {
                 frames_done INTEGER NOT NULL DEFAULT 0,
                 detections INTEGER NOT NULL DEFAULT 0,
                 created_at INTEGER NOT NULL,
-                finished INTEGER NOT NULL DEFAULT 0
+                finished INTEGER NOT NULL DEFAULT 0,
+                UNIQUE(path, camera)
             );
             CREATE TABLE IF NOT EXISTS detections (
                 id INTEGER PRIMARY KEY,
@@ -123,8 +192,9 @@ impl Store {
             );
             "#,
         )?;
+        migrer_sources(&conn)?;
         conn.execute(
-            "INSERT INTO meta(key, value) VALUES('schema', '1') ON CONFLICT(key) DO NOTHING",
+            "INSERT INTO meta(key, value) VALUES('schema', '2') ON CONFLICT(key) DO NOTHING",
             [],
         )?;
         Ok(Store { conn })
@@ -160,13 +230,13 @@ impl Store {
     ) -> Result<i64> {
         let existing: Option<i64> = self
             .conn
-            .query_row("SELECT id FROM sources WHERE path = ?1", params![path], |r| r.get(0))
+            .query_row(
+                "SELECT id FROM sources WHERE path = ?1 AND camera = ?2",
+                params![path, camera],
+                |r| r.get(0),
+            )
             .optional()?;
         if let Some(id) = existing {
-            self.conn.execute(
-                "UPDATE sources SET camera = ?2 WHERE id = ?1",
-                params![id, camera],
-            )?;
             return Ok(id);
         }
         self.conn.execute(
@@ -222,6 +292,9 @@ impl Store {
             None => Ok(None),
         }
     }
+
+    /// Deux cameras sur le meme fichier sont deux sources distinctes: sans cela,
+    /// deux indexations simultanees se melangent et les detections sont comptees deux fois.
 
     pub fn set_progress(
         &mut self,
