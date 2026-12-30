@@ -18,9 +18,14 @@ const DEFAULT_DB: &str = "index.db";
 const DEFAULT_MODEL: &str = "models/yolov8n.onnx";
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.is_empty() {
-        // Double-clic: on ouvre l'interface.
-        if let Err(e) = gui::run() {
+    if args.is_empty() || args.iter().any(|a| a == "--self-test") {
+        // Double-clic: on ouvre l'interface. Avec --self-test: verification sans ecran.
+        let issue = if args.iter().any(|a| a == "--self-test") {
+            gui::self_test()
+        } else {
+            gui::run()
+        };
+        if let Err(e) = issue {
             eprintln!("Erreur : {:#}", e);
             std::process::exit(1);
         }
@@ -47,7 +52,11 @@ fn run() -> Result<()> {
         "group" => cmd_group(rest),
         "doctor" => cmd_doctor(rest),
         "gui" | "interface" => {
-            gui::run()?;
+            if args.iter().any(|a| a == "--self-test") {
+                gui::self_test()?;
+            } else {
+                gui::run()?;
+            }
             Ok(())
         }
         "aide" | "help" | "--help" | "-h" => {
