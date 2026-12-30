@@ -3,6 +3,8 @@
 
 mod appearance;
 mod detect;
+mod engine;
+mod gui;
 mod store;
 mod video;
 
@@ -10,20 +12,20 @@ use anyhow::{bail, Context, Result};
 use chrono::TimeZone;
 use std::path::PathBuf;
 use std::time::Instant;
-use store::{DetRow, Store};
+use store::Store;
 
 const DEFAULT_DB: &str = "index.db";
 const DEFAULT_MODEL: &str = "models/yolov8n.onnx";
-const GAP_S: f64 = 2.0;
-fn center_dist(a: &[f32; 4], b: &[f32; 4]) -> f32 {
-    let ax = (a[0] + a[2]) * 0.5;
-    let ay = (a[1] + a[3]) * 0.5;
-    let bx = (b[0] + b[2]) * 0.5;
-    let by = (b[1] + b[3]) * 0.5;
-    ((ax - bx).powi(2) + (ay - by).powi(2)).sqrt()
-}
-
 fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.is_empty() {
+        // Double-clic: on ouvre l'interface.
+        if let Err(e) = gui::run() {
+            eprintln!("Erreur : {:#}", e);
+            std::process::exit(1);
+        }
+        return;
+    }
     if let Err(e) = run() {
         eprintln!("\nErreur : {:#}", e);
         std::process::exit(1);
@@ -44,6 +46,10 @@ fn run() -> Result<()> {
         "verify" => cmd_verify(rest),
         "group" => cmd_group(rest),
         "doctor" => cmd_doctor(rest),
+        "gui" | "interface" => {
+            gui::run()?;
+            Ok(())
+        }
         "aide" | "help" | "--help" | "-h" => {
             print_help();
             Ok(())
@@ -58,8 +64,6 @@ fn run() -> Result<()> {
         }
     }
 }
-
-// ---------- outils de ligne de commande ----------
 
 fn value(args: &[String], key: &str) -> Option<String> {
     args.iter()
@@ -153,24 +157,7 @@ fn file_mtime_epoch(path: &std::path::Path) -> Result<i64> {
     Ok(dur.as_secs() as i64)
 }
 
-fn sanitize(s: &str) -> String {
-    s.chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-        .collect()
-}
-
 // ---------- index ----------
-
-struct Track {
-    id: i64,
-    start_t: f64,
-    last_t: f64,
-    bbox: [f32; 4],
-    frames: i64,
-    best_score: f32,
-    best_t: f64,
-    best_bbox: [f32; 4],
-}
 
 fn cmd_index(args: &[String]) -> Result<()> {
     let flags = [
@@ -214,275 +201,55 @@ fn cmd_index(args: &[String]) -> Result<()> {
         );
     }
 
-    let info = video::probe(&video_path)?;
     let start_epoch = match value(args, "--start") {
         Some(s) => parse_local(&s)?,
         None => file_mtime_epoch(&video_path)?,
     };
-
+    let embed = PathBuf::from(text(args, "--embed", "models/osnet_ain_x1_0.onnx"));
+    let opts = engine::IndexOptions {
+        camera: camera.clone(),
+        fps,
+        width,
+        conf,
+        iou,
+        model: model_path.clone(),
+        embed: if args.iter().any(|a| a == "--no-embed") || !embed.is_file() {
+            None
+        } else {
+            Some(embed)
+        },
+        thumbs: thumbs_dir.clone(),
+        limit_seconds: limit,
+    };
     let mut st = Store::open(&db_path)?;
-    let source_id = st.upsert_source(
-        &video_path.display().to_string(),
-        &camera,
-        info.width as i64,
-        info.height as i64,
-        info.fps,
-        info.duration_s,
-        &info.codec,
-        start_epoch,
-    )?;
-    let src = st.source(source_id)?.context("source introuvable")?;
-    let resume = if src.finished { src.duration_s } else { src.indexed_until_s };
-    if src.finished && limit <= 0.0 {
-        println!(
-            "Deja indexe: {} ({} passages en base).",
-            video_path.display(),
-            st.search(i64::MIN / 4, i64::MAX / 4, Some(&camera), 0.0)?.len()
-        );
-        return Ok(());
-    }
-
     println!("Fichier   : {}", video_path.display());
-    println!(
-        "Video     : {}x{} @ {:.1} img/s, {:.1} s, codec {}",
-        info.width, info.height, info.fps, info.duration_s, info.codec
-    );
     println!("Camera    : {}", camera);
     println!("Debut     : {}", fmt_ts(start_epoch));
     println!("Analyse   : {:.1} img/s a {} px de large", fps, width);
-    if resume > 0.0 {
-        println!("Reprise   : a {:.1} s", resume);
-    }
-
-    let mut detector = detect::Detector::load(&model_path, width as usize, conf, iou)?;
-    println!("Modele    : {} (entree {} px)", model_path.display(), detector.size);
-    let embed_path = PathBuf::from(text(args, "--embed", "models/osnet_ain_x1_0.onnx"));
-    let mut embedder = if args.iter().any(|a| a == "--no-embed") {
-        None
-    } else if embed_path.is_file() {
-        match appearance::Embedder::load(&embed_path) {
-            Ok(e) => {
+    let dernier = std::cell::Cell::new(-1000.0f64);
+    let summary = engine::index_video(
+        &mut st,
+        &video_path,
+        start_epoch,
+        &opts,
+        &|p: engine::IndexProgress| {
+            if p.done {
+                println!();
+                println!("Termine   : {}", p.message);
+            } else if p.t_s - dernier.get() >= 10.0 {
+                dernier.set(p.t_s);
                 println!(
-                    "Apparence : {} (signature de {} valeurs, lot de {})",
-                    embed_path.display(),
-                    e.dim,
-                    e.batch
+                    "  {:>6.1} s / {:.1} s - {} images, {} detections, {} pistes",
+                    p.t_s, p.total_s, p.frames, p.detections, p.passages
                 );
-                Some(e)
             }
-            Err(e) => {
-                eprintln!("Apparence : modele ignore ({:#})", e);
-                None
-            }
-        }
-    } else {
-        None
-    };
-
-    std::fs::create_dir_all(&thumbs_dir).ok();
-
-    let mut det_total: i64 = st
-        .conn
-        .query_row(
-            "SELECT COUNT(*) FROM detections WHERE source_id = ?1",
-            rusqlite::params![source_id],
-            |r| r.get(0),
-        )
-        .unwrap_or(0);
-
-    let mut reader = video::FrameReader::spawn(&video_path, resume, fps, width, &info)?;
-    let fw = reader.width;
-    let fh = reader.height;
-    let mut idx: u32 = 0;
-    let mut tracks: Vec<Track> = Vec::new();
-    let mut next_track: i64 = 1;
-    let mut batch: Vec<DetRow> = Vec::new();
-    let mut last_report = resume - 100.0;
-    let t_start = Instant::now();
-    let mut last_t = resume;
-
-    while let Some(frame) = reader.next_frame()? {
-        let t = resume + idx as f64 / fps;
-        if limit > 0.0 && t > limit {
-            break;
-        }
-        idx += 1;
-        last_t = t;
-        let dets = detector.detect(&frame, fw, fh)?;
-        // Appariement global: toutes les paires piste/detection sont evaluees,
-        // puis on retient les moins couteuses. Le cout combine le recouvrement des
-        // boites et la distance des centres rapportee a la taille de la personne,
-        // ce qui tient meme quand elle marche vite entre deux images.
-        let mut used = vec![false; dets.len()];
-        let mut pairs: Vec<(f32, usize, usize)> = Vec::new();
-        for (ti, tr) in tracks.iter().enumerate() {
-            if t - tr.last_t > GAP_S {
-                continue;
-            }
-            let taille = (((tr.bbox[2] - tr.bbox[0]) + (tr.bbox[3] - tr.bbox[1])) * 0.5).max(0.05);
-            for (di, d) in dets.iter().enumerate() {
-                let recouvrement = detect::iou(&tr.bbox, &d.bbox);
-                let distance = center_dist(&tr.bbox, &d.bbox) / taille;
-                if recouvrement < 0.1 && distance > 0.9 {
-                    continue;
-                }
-                let cout = (1.0 - recouvrement) * 0.6 + distance.min(2.0) * 0.4;
-                pairs.push((cout, ti, di));
-            }
-        }
-        pairs.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
-        let mut track_used = vec![false; tracks.len()];
-        let mut assignation: Vec<(usize, usize)> = Vec::new();
-        for (_, ti, di) in pairs {
-            if track_used[ti] || used[di] {
-                continue;
-            }
-            track_used[ti] = true;
-            used[di] = true;
-            assignation.push((ti, di));
-        }
-        for (ti, di) in assignation {
-            let d = dets[di];
-            let tr = &mut tracks[ti];
-            tr.bbox = d.bbox;
-            tr.last_t = t;
-            tr.frames += 1;
-            if d.score > tr.best_score {
-                tr.best_score = d.score;
-                tr.best_t = t;
-                tr.best_bbox = d.bbox;
-            }
-            batch.push(DetRow {
-                t_s: t,
-                ts: start_epoch + t.round() as i64,
-                score: d.score,
-                bbox: d.bbox,
-                track: tr.id,
-            });
-        }
-        for (i, d) in dets.iter().enumerate() {
-            if used[i] {
-                continue;
-            }
-            tracks.push(Track {
-                id: next_track,
-                start_t: t,
-                last_t: t,
-                bbox: d.bbox,
-                frames: 1,
-                best_score: d.score,
-                best_t: t,
-                best_bbox: d.bbox,
-            });
-            batch.push(DetRow {
-                t_s: t,
-                ts: start_epoch + t.round() as i64,
-                score: d.score,
-                bbox: d.bbox,
-                track: next_track,
-            });
-            next_track += 1;
-        }
-        det_total += dets.len() as i64;
-        if batch.len() >= 200 {
-            st.insert_detections(source_id, &batch)?;
-            batch.clear();
-        }
-        if t - last_report >= 10.0 {
-            last_report = t;
-            st.set_progress(source_id, t, idx as i64, det_total)?;
-            println!(
-                "  {:>6.1} s / {:.1} s  -  {} images, {} detections, {} pistes",
-                t,
-                if limit > 0.0 { limit.min(info.duration_s) } else { info.duration_s },
-                idx,
-                det_total,
-                tracks.len()
-            );
-        }
+        },
+    )?;
+    if summary.skipped {
+        println!("Deja indexe: {}", video_path.display());
+        return Ok(());
     }
-    drop(reader);
-    if !batch.is_empty() {
-        st.insert_detections(source_id, &batch)?;
-    }
-    st.set_progress(source_id, last_t, idx as i64, det_total)?;
-
-    // Chaque piste suivie devient un passage horodate.
-    let mut passages = 0i64;
-    for tr in &tracks {
-        if tr.frames < 1 {
-            continue;
-        }
-        let start_ts = start_epoch + tr.start_t.round() as i64;
-        let mut end_ts = start_epoch + (tr.last_t + 1.0 / fps).round() as i64;
-        if end_ts <= start_ts {
-            end_ts = start_ts + 1;
-        }
-        let best_ts = start_epoch + tr.best_t.round() as i64;
-        let thumb_name = format!("{}-{:05}-{:05}.jpg", sanitize(&camera), source_id, tr.id);
-        let thumb_path = thumbs_dir.join(&thumb_name);
-        let thumb = match video::extract_thumb(&video_path, tr.best_t, &info, tr.best_bbox, &thumb_path)
-        {
-            Ok(()) => Some(thumb_path.display().to_string()),
-            Err(e) => {
-                eprintln!("  vignette impossible a {:.1} s: {:#}", tr.best_t, e);
-                None
-            }
-        };
-        let pid = st.insert_passage(
-            source_id,
-            &camera,
-            start_ts,
-            end_ts,
-            tr.start_t,
-            tr.last_t + 1.0 / fps,
-            tr.best_score,
-            best_ts,
-            tr.best_bbox,
-            thumb.as_deref(),
-            tr.frames,
-        )?;
-        if let Some(emb) = embedder.as_mut() {
-            match video::crop_raw(
-                &video_path,
-                tr.best_t,
-                &info,
-                tr.best_bbox,
-                emb.width as u32,
-                emb.height as u32,
-            ) {
-                Ok(crop) if crop.len() == (emb.width * emb.height * 3) as usize => {
-                    match emb.embed(&crop, emb.width as u32, emb.height as u32) {
-                        Ok(v) => {
-                            st.insert_embedding(pid, &v)?;
-                        }
-                        Err(e) => eprintln!("  signature impossible a {:.1} s: {:#}", tr.best_t, e),
-                    }
-                }
-                Ok(_) => eprintln!("  recadrage de taille inattendue a {:.1} s", tr.best_t),
-                Err(e) => eprintln!("  recadrage impossible a {:.1} s: {:#}", tr.best_t, e),
-            }
-        }
-        passages += 1;
-    }
-    if limit <= 0.0 || last_t >= info.duration_s - 1.0 {
-        st.mark_finished(source_id)?;
-    }
-
-    let elapsed = t_start.elapsed().as_secs_f64();
-    println!();
-    println!(
-        "Termine   : {:.1} s de video, {} images analysees, {} detections, {} passages",
-        last_t - resume,
-        idx,
-        det_total,
-        passages
-    );
-    println!(
-        "Duree     : {:.1} s de calcul, soit {:.2} image/s",
-        elapsed,
-        if elapsed > 0.0 { idx as f64 / elapsed } else { 0.0 }
-    );
+    println!("Duree     : {:.1} s de calcul", summary.elapsed_s);
     println!("Base      : {}", db_path.display());
     println!("Vignettes : {}", thumbs_dir.display());
     Ok(())
@@ -720,45 +487,23 @@ fn cmd_group(args: &[String]) -> Result<()> {
         println!("Aucune signature d'apparence en base: relance l'indexation avec le modele OSNet present.");
         return Ok(());
     }
-    let mut groupes: Vec<(Vec<f32>, Vec<i64>, Vec<f32>)> = Vec::new();
-    for (p, v) in &items {
-        let mut best: Option<usize> = None;
-        let mut best_sim = threshold;
-        for (gi, g) in groupes.iter().enumerate() {
-            let s = appearance::cosinus(&g.0, v);
-            if s > best_sim {
-                best_sim = s;
-                best = Some(gi);
-            }
-        }
-        match best {
-            Some(gi) => {
-                let g = &mut groupes[gi];
-                g.1.push(p.id);
-                g.2.push(best_sim);
-                let n = g.0.len().min(v.len());
-                for i in 0..n {
-                    g.0[i] = (g.0[i] + v[i]) * 0.5;
-                }
-                appearance::l2_normalise(&mut g.0);
-            }
-            None => groupes.push((v.clone(), vec![p.id], vec![1.0])),
-        }
-    }
+    let paires: Vec<(i64, Vec<f32>)> = items.iter().map(|(p, v)| (p.id, v.clone())).collect();
+    let exclusions = st.exclusions()?;
+    let groupes = engine::group_passages(&paires, threshold, &exclusions);
     println!(
         "{} passage(s) avec signature, {} groupe(s) au seuil {:.2} :",
         items.len(),
         groupes.len(),
         threshold
     );
-    for (gi, g) in groupes.iter().enumerate() {
-        let moyenne: f32 = if g.2.len() > 1 {
-            g.2.iter().skip(1).sum::<f32>() / (g.2.len() - 1) as f32
-        } else {
-            1.0
-        };
-        println!("\nGroupe {} - {} passage(s), similarite moyenne {:.2}", gi + 1, g.1.len(), moyenne);
-        for pid in &g.1 {
+    for (gi, (ids, moyenne)) in groupes.iter().enumerate() {
+        println!(
+            "\nGroupe {} - {} passage(s), similarite moyenne {:.2}",
+            gi + 1,
+            ids.len(),
+            moyenne
+        );
+        for pid in ids {
             if let Some(p) = st.passage(*pid)? {
                 println!(
                     "   #{:<4} {} -> {}  {}  duree {} s",
@@ -772,7 +517,7 @@ fn cmd_group(args: &[String]) -> Result<()> {
         }
     }
     if args.iter().any(|a| a == "--save") {
-        let liste: Vec<Vec<i64>> = groupes.iter().map(|g| g.1.clone()).collect();
+        let liste: Vec<Vec<i64>> = groupes.iter().map(|(ids, _)| ids.clone()).collect();
         let ids = st.replace_groups(&liste, threshold)?;
         println!("\nGroupes enregistres en base: {:?}. Valider a la main: camera-archive group --validate <numero>", ids);
     }
