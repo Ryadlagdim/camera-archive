@@ -82,6 +82,15 @@ jobs:
           if (-not (Test-Path essai.mp4)) { throw "l'export n'a rien produit" }
           .\ffprobe.exe -v error -show_entries format=duration -of default=nw=1 essai.mp4
 
+      - name: L'interface s'ouvre
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath ".\target\release\camera-archive.exe" -ArgumentList "gui" -PassThru
+          Start-Sleep -Seconds 8
+          if ($p.HasExited) { throw "l'interface s'est fermee toute seule (code $($p.ExitCode))" }
+          Stop-Process -Id $p.Id -Force
+          Write-Host "interface ouverte 8 s sans erreur"
+
       - name: Zip
         shell: pwsh
         run: |
@@ -95,7 +104,27 @@ jobs:
           Compress-Archive -Path dist\* -DestinationPath camera-archive-windows.zip -Force
           Get-ChildItem camera-archive-windows.zip | Select-Object Name,Length
 
+      - name: Installateur Windows
+        shell: pwsh
+        run: |
+          choco install nsis -y --no-progress | Out-Null
+          & "C:\Program Files (x86)\NSIS\makensis.exe" installer.nsi
+          if (-not (Test-Path camera-archive-installateur.exe)) { throw "installateur non produit" }
+          Get-ChildItem camera-archive-installateur.exe | Select-Object Name,Length
+
+      - name: L'installateur s'installe vraiment
+        shell: pwsh
+        run: |
+          Start-Process -FilePath ".\camera-archive-installateur.exe" -ArgumentList "/S" -Wait
+          $exe = "$env:LOCALAPPDATA\Archive camera\camera-archive.exe"
+          if (-not (Test-Path $exe)) { throw "installation silencieuse: executable absent" }
+          if (-not (Test-Path "$env:LOCALAPPDATA\Archive camera\yolov8n.onnx")) { throw "installation silencieuse: modele absent" }
+          & $exe --version
+          if ($LASTEXITCODE -ne 0) { throw "l'application installee ne demarre pas" }
+
       - uses: actions/upload-artifact@v4
         with:
           name: camera-archive-windows
-          path: camera-archive-windows.zip
+          path: |
+            camera-archive-windows.zip
+            camera-archive-installateur.exe
