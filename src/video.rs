@@ -108,7 +108,7 @@ pub fn probe(path: &Path) -> Result<VideoInfo> {
         .with_context(|| format!("ffprobe introuvable ou non executable ({})", ffprobe().display()))?;
     if !out.status.success() {
         bail!(
-            "ffprobe a echoue sur {}: {}",
+            "Fichier illisible ou format non pris en charge : {}\nDétail : {}",
             path.display(),
             String::from_utf8_lossy(&out.stderr).trim()
         );
