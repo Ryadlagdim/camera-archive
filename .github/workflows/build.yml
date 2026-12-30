@@ -5,6 +5,9 @@ on:
     branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   windows:
     runs-on: windows-latest
@@ -136,5 +139,28 @@ jobs:
         with:
           name: camera-archive-windows
           path: |
+            camera-archive-windows.zip
+            camera-archive-installateur.exe
+
+      - name: Publier la version
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: Archive caméra ${{ github.ref_name }}
+          body: |
+            Archive horodatée pour caméra de quartier.
+
+            Téléchargez `camera-archive-installateur.exe` et lancez-le : installation
+            par utilisateur, sans droits administrateur, avec raccourci sur le bureau
+            et dans le menu Démarrer. Le zip contient la même application en portable.
+
+            Tout est hors ligne : aucun compte, aucun envoi sur Internet, aucune base
+            de visages. Les modèles, FFmpeg et le moteur d'analyse sont inclus.
+
+            Construit et testé sur Windows par la chaîne d'intégration : compilation,
+            tests, démarrage de l'application, indexation d'une vraie vidéo, recherche,
+            export d'un clip, installation silencieuse et démarrage de l'exe installé.
+          files: |
             camera-archive-windows.zip
             camera-archive-installateur.exe
