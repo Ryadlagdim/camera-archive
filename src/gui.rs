@@ -596,7 +596,15 @@ impl App {
                 Self::carte(ui, |ui| {
                     ui.horizontal_wrapped(|ui| {
                         if let Some(t) = &p.thumb {
-                            let uri = format!("file://{}", t.replace('\\', "/"));
+                            // Les premieres bases contiennent des chemins relatifs:
+                            // on les resout ici pour que la vignette s'affiche quand meme.
+                            let mut chemin = std::path::PathBuf::from(t);
+                            if chemin.is_relative() {
+                                if let Ok(cwd) = std::env::current_dir() {
+                                    chemin = cwd.join(chemin);
+                                }
+                            }
+                            let uri = format!("file://{}", chemin.display().to_string().replace('\\', "/"));
                             ui.add(egui::Image::new(uri).max_height(88.0));
                         }
                         ui.vertical(|ui| {
