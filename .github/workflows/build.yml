@@ -67,6 +67,10 @@ jobs:
       - name: Essai reel sur une video
         shell: pwsh
         run: |
+          Copy-Item ffmpeg.exe,ffprobe.exe,onnxruntime.dll target\release\ -Force
+          Write-Host "--- etat de la machine ---"
+          .\target\release\camera-archive.exe doctor
+          Write-Host "--- video de test ---"
           curl.exe -sSL -o people.mp4 https://github.com/intel-iot-devkit/sample-videos/raw/master/people-detection.mp4
           .\target\release\camera-archive.exe index people.mp4 --model models\yolov8n.onnx --embed models\osnet_ain_x1_0.onnx --camera cam-test --start "2026-12-30 18:00:00" --limit-seconds 20
           if ($LASTEXITCODE -ne 0) { throw "l'indexation a echoue" }
