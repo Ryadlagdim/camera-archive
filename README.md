@@ -21,12 +21,38 @@ visages. L'outil ne nomme personne et ne stocke aucune empreinte faciale.
 
 ## Installation
 
-1. Dezipper `camera-archive-windows.zip` dans un dossier, par exemple
-   `C:\camera-archive`. Le zip contient deja `ffmpeg.exe`, `ffprobe.exe`,
-   `onnxruntime.dll` et le modele `yolov8n.onnx`.
-2. Ouvrir PowerShell dans ce dossier.
+Deux facons, au choix.
 
-Rien d'autre a installer: pas de Python, pas de runtime, pas de compte.
+**L'installateur.** Lancer `camera-archive-installateur.exe`, choisir le dossier,
+terminer. Il pose l'application, les deux modeles, FFmpeg et le moteur d'analyse
+dans `%LOCALAPPDATA%\Archive camera`, cree un raccourci sur le bureau et dans le
+menu Demarrer, et un desinstallateur. Aucun droit administrateur demande.
+
+**Le zip.** Dezipper `camera-archive-windows.zip` ou vous voulez. Tout est dedans.
+
+Dans les deux cas: pas de Python, pas de runtime a installer, pas de compte.
+
+## L'interface
+
+Double-cliquez sur l'application: elle s'ouvre en francais, sans ligne de
+commande. Cinq ecrans:
+
+- **Archive**: ouvrir des videos, lancer l'indexation, suivre la progression
+  image par image et le nombre de passages trouves;
+- **Recherche**: une date, une plage horaire, la liste des passages avec leur
+  vignette, et un bouton pour exporter le clip autour du moment choisi. Le
+  fichier sort avec l'heure et la camera dans son nom, par exemple
+  `2026-12-30_18-04-31_cam-quartier.mp4`;
+- **Groupes**: les passages qui se ressemblent, avec deux boutons par groupe:
+  valider, ou dire "pas la meme personne" pour ecarter un passage;
+- **Reglages**: dossier de l'archive, seuil de regroupement, images par seconde;
+- **Diagnostic**: un bouton qui dit ce qui manque (FFmpeg, modeles, moteur
+  d'analyse, base) en francais, sans jargon. Le meme bouton est en haut de
+  chaque ecran.
+
+Regles d'affichage tenues: rythme de 8 et 4 pixels, deux graisses au maximum,
+contraste d'au moins 4,5 pour 1, animations de 80 ms, aucune barre de defilement
+horizontale a 390 pixels de large, actions principales toujours visibles.
 
 ## Utilisation
 
@@ -73,6 +99,8 @@ Mesurer la vitesse reelle sur la machine:
 | `bench` | mesure images/s et ms par image |
 | `verify` | verifie que l'index contient bien des passages |
 | `group` | regroupe les passages qui se ressemblent (`--threshold`, `--save`, `--validate`) |
+| `doctor` | verifie FFmpeg, les modeles, le moteur d'analyse et la base |
+| `gui` | ouvre l'interface (c'est ce qui se passe sans argument) |
 | `info` | resume de la base |
 
 Options de `index`: `--db`, `--camera`, `--start`, `--fps` (2 par defaut),
