@@ -386,7 +386,9 @@ fn cmd_export(args: &[String]) -> Result<()> {
         .arg(&out)
         .status()?;
     if !status.success() {
-        bail!("l'export ffmpeg a echoue");
+        bail!(
+            "L'export a échoué. Vérifie que le dossier de destination est inscriptible et que le disque n'est pas plein."
+        );
     }
 
     let sidecar = out.with_extension("txt");
