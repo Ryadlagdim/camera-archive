@@ -214,7 +214,9 @@ impl App {
         let chemin_thread = chemin.clone();
         std::thread::spawn(move || {
             let issue = (|| -> Result<IndexSummary> {
-                let mut st = Store::open(&PathBuf::from(db))?;
+                let chemin_base = PathBuf::from(db);
+                let _verrou = crate::store::Verrou::prendre(&chemin_base)?;
+                let mut st = Store::open(&chemin_base)?;
                 engine::index_video(&mut st, &chemin_thread, start, &opts, &|p| {
                     if let Ok(mut g) = prog.lock() {
                         *g = p;
@@ -421,7 +423,7 @@ impl App {
         ui.add(
             egui::Button::new(egui::RichText::new(texte).color(FOND).size(15.0))
                 .fill(ACCENT)
-                .min_size(egui::vec2(0.0, 36.0)),
+                .min_size(egui::vec2(180.0, 36.0)),
         )
         .clicked()
     }
@@ -441,7 +443,9 @@ impl App {
         ui.heading(egui::RichText::new("Archive").size(22.0));
         ui.label(egui::RichText::new("Ouvrez des vidéos, puis lancez l'indexation.").color(DOUX));
         ui.add_space(8.0);
-        ui.horizontal_wrapped(|ui| {
+        // Boutons empiles: sur une fenetre etroite ils restent tous visibles,
+        // jamais coupes ni replies a l'interieur du bouton.
+        ui.vertical(|ui| {
             if Self::bouton_principal(ui, "Ouvrir des vidéos…") {
                 if let Some(choix) = rfd::FileDialog::new()
                     .add_filter("Vidéos", &["mp4", "mkv", "avi", "mov", "ts", "m4v"])
@@ -460,7 +464,10 @@ impl App {
             }
             let actif = self.travail.is_none();
             ui.add_enabled_ui(actif, |ui| {
-                if ui.button("Tout indexer").clicked() {
+                if ui
+                    .add_sized([150.0, 36.0], egui::Button::new("Tout indexer"))
+                    .clicked()
+                {
                     if let Some(f) = self.fichiers.iter().find(|f| !f.fait).cloned() {
                         self.lancer_indexation(f.chemin);
                     }
@@ -785,11 +792,16 @@ impl App {
         egui::TopBottomPanel::top("barre")
             .frame(egui::Frame::default().fill(SURFACE).inner_margin(12.0))
             .show(ctx, |ui| {
+                let large = ui.available_width() >= 520.0;
                 ui.horizontal_wrapped(|ui| {
                     ui.label(egui::RichText::new("Archive caméra").size(18.0).color(TEXTE));
-                    ui.label(
-                        egui::RichText::new("hors ligne · sans visage").size(12.0).color(DOUX),
-                    );
+                    if large {
+                        ui.label(
+                            egui::RichText::new("hors ligne · sans visage")
+                                .size(12.0)
+                                .color(DOUX),
+                        );
+                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.button("Vérifier l'installation").clicked() {
                             self.lancer_diagnostic();
@@ -799,9 +811,10 @@ impl App {
                 });
             });
 
+        let etroit = ctx.screen_rect().width() < 620.0;
         egui::SidePanel::left("navigation")
             .resizable(false)
-            .exact_width(200.0)
+            .exact_width(if etroit { 148.0 } else { 200.0 })
             .frame(egui::Frame::default().fill(FOND).inner_margin(12.0))
             .show(ctx, |ui| {
                 for (onglet, texte) in [
