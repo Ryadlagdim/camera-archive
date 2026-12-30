@@ -122,6 +122,9 @@ pub fn index_video(
         _ => None,
     };
     std::fs::create_dir_all(&opts.thumbs).ok();
+    // Chemins absolus: sinon la vignette ne s'affiche pas dans l'interface.
+    let dossier_vignettes =
+        std::fs::canonicalize(&opts.thumbs).unwrap_or_else(|_| opts.thumbs.clone());
 
     let mut det_total: i64 = st
         .conn
@@ -268,7 +271,7 @@ pub fn index_video(
             source_id,
             tr.id
         );
-        let thumb_path = opts.thumbs.join(&thumb_name);
+        let thumb_path = dossier_vignettes.join(&thumb_name);
         let thumb = match video::extract_thumb(path, tr.best_t, &info, tr.best_bbox, &thumb_path) {
             Ok(()) => Some(thumb_path.display().to_string()),
             Err(_) => None,
