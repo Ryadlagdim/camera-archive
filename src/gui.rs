@@ -66,7 +66,12 @@ pub struct App {
 impl App {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         egui_extras::install_image_loaders(&cc.egui_ctx);
-        let mut style = (*cc.egui_ctx.style()).clone();
+        Self::appliquer_style(&cc.egui_ctx);
+        Self::new_base()
+    }
+
+    fn appliquer_style(ctx: &egui::Context) {
+        let mut style = (*ctx.style()).clone();
         // Rythme de 8 et 4 pixels, deux graisses au maximum, animations courtes.
         style.spacing.item_spacing = egui::vec2(8.0, 8.0);
         style.spacing.button_padding = egui::vec2(12.0, 8.0);
@@ -79,8 +84,10 @@ impl App {
         style.visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0, BORD);
         style.visuals.selection.bg_fill = ACCENT.linear_multiply(0.35);
         style.visuals.selection.stroke = egui::Stroke::new(1.0, ACCENT);
-        cc.egui_ctx.set_style(style);
+        ctx.set_style(style);
+    }
 
+    fn new_base() -> Self {
         let db = "index.db".to_string();
         let mut app = App {
             onglet: Onglet::Archive,
@@ -771,8 +778,8 @@ impl App {
     }
 }
 
-impl eframe::App for App {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+impl App {
+    fn dessiner(&mut self, ctx: &egui::Context) {
         self.suivre_travail(ctx);
 
         egui::TopBottomPanel::top("barre")
@@ -843,6 +850,42 @@ impl eframe::App for App {
                 });
             });
     }
+}
+
+impl eframe::App for App {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.dessiner(ctx);
+    }
+}
+
+/// Verification sans ecran: construit les cinq ecrans et les met en page une fois.
+/// C'est ce que la chaine d'integration lance sur un serveur sans affichage.
+pub fn self_test() -> Result<()> {
+    let ctx = egui::Context::default();
+    App::appliquer_style(&ctx);
+    let mut app = App::new_base();
+    let ecrans = [
+        Onglet::Archive,
+        Onglet::Recherche,
+        Onglet::Groupes,
+        Onglet::Reglages,
+        Onglet::Diagnostic,
+    ];
+    for onglet in ecrans {
+        app.onglet = onglet;
+        let sortie = ctx.run(egui::RawInput::default(), |ctx| {
+            app.dessiner(ctx);
+        });
+        let formes = sortie.shapes.len();
+        if formes == 0 {
+            anyhow::bail!("ecran {:?} vide: rien n'a ete dessine", onglet as u8);
+        }
+        println!("ecran {:?} : {} formes dessinees", onglet as u8, formes);
+    }
+    app.lancer_diagnostic();
+    println!("diagnostic : {} lignes", app.diagnostic.len());
+    println!("interface prete: cinq ecrans construits sans erreur");
+    Ok(())
 }
 
 pub fn run() -> Result<()> {
