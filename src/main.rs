@@ -43,6 +43,7 @@ fn run() -> Result<()> {
         "info" => cmd_info(rest),
         "verify" => cmd_verify(rest),
         "group" => cmd_group(rest),
+        "doctor" => cmd_doctor(rest),
         "aide" | "help" | "--help" | "-h" => {
             print_help();
             Ok(())
@@ -778,6 +779,36 @@ fn cmd_group(args: &[String]) -> Result<()> {
     Ok(())
 }
 
+fn cmd_doctor(_args: &[String]) -> Result<()> {
+    println!("camera-archive {}", env!("CARGO_PKG_VERSION"));
+    println!("dossier courant : {}", std::env::current_dir()?.display());
+    println!("executable      : {}", std::env::current_exe()?.display());
+    let ff = video::ffmpeg();
+    let fp = video::ffprobe();
+    println!("ffmpeg          : {}", ff.display());
+    println!("ffprobe         : {}", fp.display());
+    for (nom, chemin) in [("ffmpeg", &ff), ("ffprobe", &fp)] {
+        match std::process::Command::new(chemin).arg("-version").output() {
+            Ok(o) if o.status.success() => {
+                let v = String::from_utf8_lossy(&o.stdout);
+                println!("  {} repond: {}", nom, v.lines().next().unwrap_or("").trim());
+            }
+            Ok(o) => println!("  {} sort avec le code {:?}", nom, o.status.code()),
+            Err(e) => println!("  {} ne se lance pas: {}", nom, e),
+        }
+    }
+    for m in ["models/yolov8n.onnx", "models/osnet_ain_x1_0.onnx"] {
+        println!(
+            "modele          : {} ({})",
+            m,
+            if std::path::Path::new(m).is_file() { "present" } else { "ABSENT" }
+        );
+    }
+    let dll = if cfg!(windows) { "onnxruntime.dll" } else { "libonnxruntime.so" };
+    println!("runtime         : {} ({})", dll, if std::path::Path::new(dll).is_file() { "present" } else { "ABSENT" });
+    Ok(())
+}
+
 fn cmd_verify(args: &[String]) -> Result<()> {
     let flags = ["--db"];
     let _ = positionals(args, &flags);
@@ -819,6 +850,7 @@ USAGE
   camera-archive export --passage <id> --out <fichier.mp4>
   camera-archive bench <video>               mesure la vitesse reelle sur ce PC
   camera-archive info                        resume de la base
+  camera-archive doctor                      verifie ffmpeg, ffprobe, modeles et runtime
 
 OPTIONS DE INDEX
   --db <fichier>        base SQLite (defaut: index.db)
