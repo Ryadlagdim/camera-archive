@@ -1,0 +1,10 @@
+target/
+index.db
+index.db-wal
+index.db-shm
+vignettes/
+*.mp4
+*.zip
+ort/
+ff/
+dist/
