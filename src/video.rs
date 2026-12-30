@@ -33,15 +33,39 @@ fn find_tool(env_key: &str, base: &str) -> PathBuf {
         }
     }
     let name = exe_name(base);
+    let mut essayes: Vec<PathBuf> = Vec::new();
     if let Ok(cur) = std::env::current_exe() {
         if let Some(dir) = cur.parent() {
-            for cand in [dir.join(&name), dir.join("bin").join(&name)] {
+            let mut cands = vec![dir.join(&name), dir.join("bin").join(&name)];
+            if let Some(parent) = dir.parent() {
+                cands.push(parent.join(&name));
+            }
+            for cand in cands {
                 if cand.is_file() {
                     return cand;
                 }
+                essayes.push(cand);
             }
         }
     }
+    // Le dossier courant compte aussi: on lance souvent l'exe depuis le dossier
+    // qui contient ffmpeg.exe, sans le copier a cote du binaire.
+    if let Ok(cwd) = std::env::current_dir() {
+        let cand = cwd.join(&name);
+        if cand.is_file() {
+            return cand;
+        }
+        essayes.push(cand);
+    }
+    eprintln!(
+        "Note: {} introuvable a cote de l'executable ni dans le dossier courant ({}). Recherche dans le PATH.",
+        name,
+        essayes
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
     PathBuf::from(name)
 }
 
