@@ -110,6 +110,12 @@ impl Store {
                 validated INTEGER NOT NULL DEFAULT 0,
                 created_at INTEGER NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS exclusions (
+                a INTEGER NOT NULL,
+                b INTEGER NOT NULL,
+                created_at INTEGER NOT NULL,
+                PRIMARY KEY (a, b)
+            );
             CREATE TABLE IF NOT EXISTS passage_group_members (
                 group_id INTEGER NOT NULL,
                 passage_id INTEGER NOT NULL,
@@ -122,6 +128,23 @@ impl Store {
             [],
         )?;
         Ok(Store { conn })
+    }
+
+    pub fn meta(&self, key: &str) -> Result<String> {
+        Ok(self
+            .conn
+            .query_row("SELECT value FROM meta WHERE key = ?1", params![key], |r| r.get(0))
+            .optional()?
+            .unwrap_or_default())
+    }
+
+    pub fn set_meta(&mut self, key: &str, value: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO meta(key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![key, value],
+        )?;
+        Ok(())
     }
 
     pub fn upsert_source(
@@ -394,6 +417,25 @@ impl Store {
         }
         tx.commit()?;
         Ok(ids)
+    }
+
+    pub fn add_exclusion(&mut self, a: i64, b: i64) -> Result<()> {
+        let (x, y) = if a < b { (a, b) } else { (b, a) };
+        self.conn.execute(
+            "INSERT INTO exclusions(a, b, created_at) VALUES (?1, ?2, ?3) ON CONFLICT(a, b) DO NOTHING",
+            params![x, y, chrono::Utc::now().timestamp()],
+        )?;
+        Ok(())
+    }
+
+    pub fn exclusions(&self) -> Result<Vec<(i64, i64)>> {
+        let mut stmt = self.conn.prepare("SELECT a, b FROM exclusions")?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
     }
 
     pub fn validate_group(&mut self, id: i64) -> Result<bool> {
