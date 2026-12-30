@@ -1,0 +1,97 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Modele YOLOv8n (sha256 verifie)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force models | Out-Null
+          curl.exe -sSL -o models/yolov8n.onnx https://huggingface.co/Kalray/yolov8/resolve/main/yolov8n.onnx
+          $h = (Get-FileHash models/yolov8n.onnx -Algorithm SHA256).Hash.ToLower()
+          if ($h -ne '65158dad735be799c2466fa15e260c09558080bd530b42a8d0c3d1b419afd8b5') { throw "sha256 du modele incorrect: $h" }
+          Write-Host "modele ok: $h"
+
+      - name: Modele d'apparence OSNet-AIN (sha256 verifie)
+        shell: pwsh
+        run: |
+          curl.exe -sSL -o models/osnet_ain_x1_0.onnx https://huggingface.co/mprib/osnet-ain-x1-0-msmt17-onnx/resolve/main/osnet_ain_x1_0_msmt17.onnx
+          $h = (Get-FileHash models/osnet_ain_x1_0.onnx -Algorithm SHA256).Hash.ToLower()
+          if ($h -ne 'f11a8fa82c3980f13f563210ddf197346bbd8d1bd0dca364c4ad6c4e39794116') { throw "sha256 du modele d'apparence incorrect: $h" }
+          Write-Host "modele apparence ok: $h"
+
+      - name: ONNX Runtime 1.22.0
+        shell: pwsh
+        run: |
+          curl.exe -sSL -o ort.zip https://github.com/microsoft/onnxruntime/releases/download/v1.22.0/onnxruntime-win-x64-1.22.0.zip
+          Expand-Archive -Path ort.zip -DestinationPath ort -Force
+          Copy-Item ort\onnxruntime-win-x64-1.22.0\lib\onnxruntime.dll .
+          if (-not (Test-Path onnxruntime.dll)) { throw "onnxruntime.dll absent" }
+
+      - name: FFmpeg
+        shell: pwsh
+        run: |
+          curl.exe -sSL -o ff.zip https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip
+          Expand-Archive -Path ff.zip -DestinationPath ff -Force
+          $f = Get-ChildItem ff -Recurse -Filter ffmpeg.exe | Select-Object -First 1
+          Copy-Item $f.FullName ffmpeg.exe
+          $p = Get-ChildItem ff -Recurse -Filter ffprobe.exe | Select-Object -First 1
+          Copy-Item $p.FullName ffprobe.exe
+          .\ffmpeg.exe -version | Select-Object -First 1
+
+      - name: Compiler
+        run: cargo build --release
+
+      - name: Tests unitaires
+        run: cargo test --release
+
+      - name: L'application demarre
+        shell: pwsh
+        run: |
+          $v = .\target\release\camera-archive.exe --version
+          Write-Host $v
+          if ($LASTEXITCODE -ne 0) { throw "l'application ne demarre pas" }
+
+      - name: Essai reel sur une video
+        shell: pwsh
+        run: |
+          curl.exe -sSL -o people.mp4 https://github.com/intel-iot-devkit/sample-videos/raw/master/people-detection.mp4
+          .\target\release\camera-archive.exe index people.mp4 --model models\yolov8n.onnx --embed models\osnet_ain_x1_0.onnx --camera cam-test --start "2026-12-30 18:00:00" --limit-seconds 20
+          if ($LASTEXITCODE -ne 0) { throw "l'indexation a echoue" }
+          .\target\release\camera-archive.exe verify
+          if ($LASTEXITCODE -ne 0) { throw "aucun passage detecte" }
+          .\target\release\camera-archive.exe search --from "2026-12-30 18:00" --to "2026-12-30 19:00"
+          .\target\release\camera-archive.exe group --threshold 0.75
+          .\target\release\camera-archive.exe export --passage 1 --out essai.mp4
+          if (-not (Test-Path essai.mp4)) { throw "l'export n'a rien produit" }
+          .\ffprobe.exe -v error -show_entries format=duration -of default=nw=1 essai.mp4
+
+      - name: Zip
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item target\release\camera-archive.exe dist\
+          Copy-Item models\yolov8n.onnx dist\
+          Copy-Item models\osnet_ain_x1_0.onnx dist\
+          Copy-Item onnxruntime.dll dist\
+          Copy-Item ffmpeg.exe,ffprobe.exe dist\
+          Copy-Item README.md dist\
+          Compress-Archive -Path dist\* -DestinationPath camera-archive-windows.zip -Force
+          Get-ChildItem camera-archive-windows.zip | Select-Object Name,Length
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: camera-archive-windows
+          path: camera-archive-windows.zip
